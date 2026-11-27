@@ -37,6 +37,8 @@ _rate_limiter = RateLimiter()
 
 
 def auth_rate_limit(key: str) -> None:
+    if not settings.RATE_LIMIT_ENABLED:
+        return
     _rate_limiter.check(
         key=key,
         max_requests=settings.AUTH_RATE_LIMIT_REQUESTS,

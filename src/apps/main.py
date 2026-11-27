@@ -1,12 +1,5 @@
-from fastapi import APIRouter
+"""Compatibility import for the canonical FastAPI application."""
 
-api_router = APIRouter(
-    prefix="/auth",
-    tags=["Authentication"]
-)
+from src.apps.api.main import app
 
-@api_router.get("/test")
-async def auth_test():
-    return {
-        "message": "Authentication route working"
-    }
+__all__ = ["app"]

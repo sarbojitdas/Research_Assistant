@@ -8,8 +8,7 @@ logger = logging.getLogger(__name__)
 
 async def send_password_reset_otp(to_email: str, otp: str):
     if not settings.SENDGRID_API_KEY or not settings.SENDGRID_FROM_EMAIL:
-        logger.warning("SendGrid not configured - logging OTP to console")
-        logger.info("OTP for %s: %s", to_email, otp)
+        logger.warning("SendGrid is not configured; password reset email was not sent")
         return
 
     message = Mail(

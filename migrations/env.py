@@ -32,10 +32,28 @@ database_url = os.getenv("DATABASE_URL")
 if not database_url:
     raise ValueError("DATABASE_URL is not configured")
 
+if database_url.startswith("postgres://"):
+    database_url = database_url.replace("postgres://", "postgresql+asyncpg://", 1)
+elif database_url.startswith("postgresql://"):
+    database_url = database_url.replace("postgresql://", "postgresql+asyncpg://", 1)
+elif database_url.startswith("postgresql+psycopg://"):
+    database_url = database_url.replace("postgresql+psycopg://", "postgresql+asyncpg://", 1)
+
 config.set_main_option(
     "sqlalchemy.url",
     database_url.replace("%", "%%"),
 )
+
+
+def database_connect_args() -> dict[str, str]:
+    configured_ssl = os.getenv("DATABASE_SSL")
+    if configured_ssl is None:
+        use_ssl = os.getenv("APP_ENV", "development").lower() not in {
+            "development", "dev", "testing", "test"
+        }
+    else:
+        use_ssl = configured_ssl.strip().lower() in {"1", "true", "yes", "on"}
+    return {"ssl": "require"} if use_ssl else {}
 
 
 def include_object(object, name, type_, reflected, compare_to):
@@ -77,6 +95,7 @@ async def run_migrations_online():
         config.get_section(config.config_ini_section),
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        connect_args=database_connect_args(),
     )
 
     async with connectable.connect() as connection:

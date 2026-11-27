@@ -1,56 +1,56 @@
-import os
-from typing import AsyncGenerator
+from collections.abc import AsyncGenerator
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
-from src.apps.core.database import (
-    get_engine,
-    get_session_factory,
-    init_db,
-    dispose_db,
-)
+from src.apps.core.database import get_db
 from src.apps.db.models.user_model import User
 from src.apps.db.models.password_reset_otp_model import PasswordResetOTP
 from src.apps.db.models.refresh_token_model import RefreshToken
 from src.apps.db.base import Base
 
-os.environ.setdefault("APP_ENV", "testing")
+@pytest.fixture
+async def test_engine() -> AsyncGenerator[AsyncEngine, None]:
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    try:
+        yield engine
+    finally:
+        await engine.dispose()
 
 
 @pytest.fixture
-async def setup_database() -> AsyncGenerator[None, None]:
-    await dispose_db()
-    get_engine()
-    get_session_factory()
-    await init_db()
-    async with get_engine().begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    yield
-    async with get_engine().begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
+def test_session_factory(test_engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
+    return async_sessionmaker(test_engine, expire_on_commit=False)
 
 
 @pytest.fixture
 async def db_session(
-    setup_database: None,
+    test_session_factory: async_sessionmaker[AsyncSession],
 ) -> AsyncGenerator[AsyncSession, None]:
-    async with get_session_factory()() as session:
+    async with test_session_factory() as session:
         yield session
         await session.rollback()
 
 
 @pytest.fixture
 async def client(
-    setup_database: None,
+    test_session_factory: async_sessionmaker[AsyncSession],
 ) -> AsyncGenerator[AsyncClient, None]:
     from src.apps.api.main import create_app
 
     app = create_app()
+    async def override_get_db() -> AsyncGenerator[AsyncSession, None]:
+        async with test_session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = override_get_db
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac
+    app.dependency_overrides.clear()
 
 
 @pytest.fixture
@@ -75,6 +75,6 @@ def mock_email(monkeypatch: pytest.MonkeyPatch) -> None:
         pass
 
     monkeypatch.setattr(
-        "src.apps.services.email_service.send_password_reset_otp",
+        "src.apps.services.auth.auth_service.send_password_reset_otp",
         mock_send,
     )

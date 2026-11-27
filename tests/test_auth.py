@@ -1,7 +1,11 @@
 import pytest
+import jwt
 from httpx import AsyncClient
+from datetime import datetime, timedelta, timezone
 
 from tests.conftest import client, db_session, test_user, mock_email  # noqa: F401
+from src.apps.core.config import settings
+from src.apps.core.security import create_access_token, create_refresh_token
 
 
 class TestRegistration:
@@ -84,6 +88,14 @@ class TestLogin:
         assert "refresh_token" in data
         assert data["token_type"] == "bearer"
         assert "expires_in" in data
+        access_payload = jwt.decode(
+            data["access_token"],
+            settings.JWT_SECRET_KEY,
+            algorithms=[settings.JWT_ALGORITHM],
+        )
+        assert access_payload["type"] == "access"
+        assert access_payload["jti"]
+        assert access_payload["sub"] == str(test_user.id)
 
     async def test_invalid_password(
         self, client: AsyncClient, test_user, mock_email: None
@@ -149,6 +161,46 @@ class TestAccessToken:
         )
         assert response.status_code == 401
 
+    async def test_protected_endpoint_rejects_invalid_signature(
+        self, client: AsyncClient, test_user
+    ) -> None:
+        token = jwt.encode(
+            {
+                "sub": str(test_user.id),
+                "type": "access",
+                "exp": datetime.now(timezone.utc) + timedelta(minutes=5),
+            },
+            "incorrect-test-signing-key-that-is-long-enough",
+            algorithm=settings.JWT_ALGORITHM,
+        )
+        response = await client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert response.status_code == 401
+
+    async def test_protected_endpoint_rejects_refresh_token(
+        self, client: AsyncClient, test_user
+    ) -> None:
+        token = create_refresh_token(str(test_user.id))
+        response = await client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert response.status_code == 401
+
+    async def test_protected_endpoint_rejects_inactive_user(
+        self, client: AsyncClient, test_user, db_session
+    ) -> None:
+        test_user.is_active = False
+        await db_session.commit()
+        token = create_access_token(str(test_user.id))
+        response = await client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert response.status_code == 403
+
 
 class TestRefreshToken:
     async def test_refresh_token_rotation(
@@ -174,6 +226,12 @@ class TestRefreshToken:
         assert data["access_token"] != login_response.json()["access_token"]
         assert data["refresh_token"] != refresh_token
 
+        reuse_response = await client.post(
+            "/api/v1/auth/refresh",
+            json={"refresh_token": refresh_token},
+        )
+        assert reuse_response.status_code == 401
+
     async def test_refresh_with_revoked_token(
         self, client: AsyncClient, test_user, mock_email: None
     ) -> None:
@@ -185,10 +243,11 @@ class TestRefreshToken:
             },
         )
         refresh_token = login_response.json()["refresh_token"]
+        access_token = login_response.json()["access_token"]
 
         await client.post(
             "/api/v1/auth/logout",
-            json={"refresh_token": refresh_token},
+            headers={"Authorization": f"Bearer {access_token}"},
         )
 
         refresh_response = await client.post(
@@ -210,10 +269,11 @@ class TestLogout:
             },
         )
         refresh_token = login_response.json()["refresh_token"]
+        access_token = login_response.json()["access_token"]
 
         response = await client.post(
             "/api/v1/auth/logout",
-            json={"refresh_token": refresh_token},
+            headers={"Authorization": f"Bearer {access_token}"},
         )
         assert response.status_code == 200
         assert response.json()["message"] == "Logged out successfully"
@@ -249,6 +309,12 @@ class TestPasswordReset:
         from src.apps.db.models.password_reset_otp_model import PasswordResetOTP
         from datetime import datetime, timedelta, timezone
 
+        login_response = await client.post(
+            "/api/v1/auth/login",
+            json={"email": test_user.email, "password": "TestPassword123"},
+        )
+        refresh_token = login_response.json()["refresh_token"]
+
         otp = "123456"
         otp_hash = hash_otp(otp)
         expires_at = datetime.now(timezone.utc) + timedelta(minutes=10)
@@ -275,6 +341,12 @@ class TestPasswordReset:
         assert response.status_code == 200
         assert response.json()["message"] == "Password reset successfully"
 
+        refresh_response = await client.post(
+            "/api/v1/auth/refresh",
+            json={"refresh_token": refresh_token},
+        )
+        assert refresh_response.status_code == 401
+
     async def test_reset_password_invalid_otp(
         self, client: AsyncClient, test_user, mock_email: None
     ) -> None:
@@ -300,9 +372,18 @@ class TestUnauthorizedAccess:
     async def test_access_with_expired_token(
         self, client: AsyncClient
     ) -> None:
-        expired_token = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjMiLCJleHAiOjEsInR5cGUiOiJhY2Nlc3MifQ.invalid"
+        expired_token = jwt.encode(
+            {
+                "sub": "c91839f6-f985-4c09-a192-b8fe47d21f38",
+                "type": "access",
+                "exp": datetime.now(timezone.utc) - timedelta(seconds=5),
+            },
+            settings.JWT_SECRET_KEY,
+            algorithm=settings.JWT_ALGORITHM,
+        )
         response = await client.get(
             "/api/v1/auth/me",
             headers={"Authorization": f"Bearer {expired_token}"},
         )
         assert response.status_code == 401
+        assert response.json()["detail"] == "Token has expired"

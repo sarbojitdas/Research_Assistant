@@ -10,6 +10,7 @@ from src.apps.db.models.refresh_token_model import RefreshToken
 from src.apps.db.schemas.auth_schema import UserRegister
 
 from datetime import datetime, timedelta, timezone
+from uuid import UUID
 
 from src.apps.core.security import (
     verify_password,
@@ -23,10 +24,15 @@ from src.apps.core.security import (
 )
 
 from src.apps.core.config import settings
+from src.apps.services.auth.email_service import send_password_reset_otp
 
-from src.apps.services.email_service import (
-    send_password_reset_otp
-)
+
+
+def _as_utc(value: datetime) -> datetime:
+    """Treat naive database timestamps as UTC and preserve aware timestamps."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
 
 
 async def register_user(
@@ -194,33 +200,21 @@ async def login_user(
 
 async def logout_user(
     db: AsyncSession,
-    refresh_token: str
+    user_id: UUID
 ):
-    try:
-        payload = decode_token(refresh_token)
+    now = datetime.now(timezone.utc)
 
-        if payload.get("type") != "refresh":
-            raise ValueError("Invalid token type")
-
-        jti = payload.get("jti")
-        if not jti:
-            raise ValueError("Missing JTI")
-
-    except Exception:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired refresh token"
+    # Revoke all refresh tokens for the authenticated user (full logout).
+    await db.execute(
+        update(RefreshToken)
+        .where(
+            RefreshToken.user_id == user_id,
+            RefreshToken.is_revoked.is_(False),
         )
-
-    result = await db.execute(
-        select(RefreshToken).where(RefreshToken.jti == jti)
+        .values(is_revoked=True, revoked_at=now)
     )
-    token_record = result.scalar_one_or_none()
 
-    if token_record:
-        token_record.is_revoked = True
-        token_record.revoked_at = datetime.now(timezone.utc)
-        await db.commit()
+    await db.commit()
 
     return {"message": "Logged out successfully"}
 
@@ -245,6 +239,7 @@ async def refresh_access_token(
 
         if not user_id:
             raise ValueError("Missing user ID")
+        user_id = UUID(str(user_id))
         if not jti:
             raise ValueError("Missing JTI")
 
@@ -259,7 +254,7 @@ async def refresh_access_token(
         select(RefreshToken).where(
             RefreshToken.jti == jti,
             RefreshToken.user_id == user_id,
-        )
+        ).with_for_update()
     )
     token_record = result.scalar_one_or_none()
 
@@ -276,7 +271,7 @@ async def refresh_access_token(
         )
 
     now = datetime.now(timezone.utc)
-    if token_record.expires_at <= now:
+    if _as_utc(token_record.expires_at) <= now:
         token_record.is_revoked = True
         token_record.revoked_at = now
         await db.commit()
@@ -285,10 +280,7 @@ async def refresh_access_token(
             detail="Refresh token has expired"
         )
 
-    user_result = await db.execute(
-        select(User).where(User.id == user_id)
-    )
-    user = user_result.scalar_one_or_none()
+    user = await db.get(User, user_id)
 
     if not user:
         raise HTTPException(
@@ -338,10 +330,7 @@ async def get_user_by_id(
     db: AsyncSession,
     user_id: str
 ) -> User | None:
-    result = await db.execute(
-        select(User).where(User.id == user_id)
-    )
-    return result.scalar_one_or_none()
+    return await db.get(User, UUID(user_id))
 
 
 # =====================================
@@ -416,7 +405,7 @@ async def forgot_password(
 
         import logging
         logger = logging.getLogger(__name__)
-        logger.error("Failed to send password reset email: %s", str(e))
+        logger.error("Failed to send password reset email (%s)", type(e).__name__)
 
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -481,7 +470,7 @@ async def reset_password(
 
     now = datetime.now(timezone.utc)
 
-    if otp_record.expires_at <= now:
+    if _as_utc(otp_record.expires_at) <= now:
 
         otp_record.is_used = True
 
@@ -527,6 +516,14 @@ async def reset_password(
     )
 
     otp_record.is_used = True
+    await db.execute(
+        update(RefreshToken)
+        .where(
+            RefreshToken.user_id == user.id,
+            RefreshToken.is_revoked.is_(False),
+        )
+        .values(is_revoked=True, revoked_at=now)
+    )
 
     # Invalidate any other outstanding OTPs.
 
@@ -544,3 +541,5 @@ async def reset_password(
     return {
         "message": "Password reset successfully"
     }
+
+from src.apps.services.auth.email_service import send_password_reset_otp

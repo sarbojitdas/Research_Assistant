@@ -1,3 +1,5 @@
+from collections.abc import AsyncIterator
+
 from sqlalchemy.ext.asyncio import (
     create_async_engine,
     AsyncSession,
@@ -22,7 +24,9 @@ def _get_database_url() -> str:
 
 
 def _get_use_ssl() -> bool:
-    return settings.APP_ENV != "development"
+    if settings.DATABASE_SSL is not None:
+        return settings.DATABASE_SSL
+    return settings.APP_ENV.lower() not in {"development", "dev", "testing", "test"}
 
 
 def get_engine() -> AsyncEngine:
@@ -51,18 +55,13 @@ def get_session_factory() -> async_sessionmaker[AsyncSession]:
     return _async_session_local
 
 
-# Backwards-compatible module-level accessors
-engine = get_engine()
-AsyncSessionLocal = get_session_factory()
-
-
 async def test_database_connection() -> bool:
     async with get_engine().connect() as connection:
         result = await connection.execute(text("SELECT 1"))
         return result.scalar() == 1
 
 
-async def get_db():
+async def get_db() -> AsyncIterator[AsyncSession]:
     async with get_session_factory()() as session:
         try:
             yield session

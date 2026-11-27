@@ -14,7 +14,7 @@ from src.apps.db.schemas.auth_schema import (
     ResetPasswordRequest,
 )
 
-from src.apps.services.auth_service import (
+from src.apps.services.auth.auth_service import (
     register_user,
     login_user,
     refresh_access_token,
@@ -94,15 +94,13 @@ async def login(
 
 @router.post("/logout")
 async def logout(
-    request: Request,
-    request_body: RefreshTokenRequest,
+    current_user: CurrentUser,
     db: AsyncSession = Depends(get_db)
 ):
-    auth_rate_limit(f"logout:{_client_key(request)}")
 
     return await logout_user(
         db,
-        request_body.refresh_token
+        current_user.id
     )
 
 

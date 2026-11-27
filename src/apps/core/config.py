@@ -1,4 +1,4 @@
-from pydantic import AliasChoices, Field, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     API_V1_PREFIX: str = "/api/v1"
 
     DATABASE_URL: str
+    DATABASE_SSL: bool | None = None
 
     SUPABASE_URL: str
     SUPABASE_KEY: str = Field(
@@ -38,8 +39,16 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("SENDGRID_FROM_EMAIL", "EMAIL_FROM"),
     )
 
+    # Gemini is optional until a planner request is made. SecretStr prevents
+    # accidental disclosure in settings representations and validation errors.
+    GEMINI_API_KEY: SecretStr | None = None
+    GEMINI_MODEL: str = "gemini/gemini-2.5-flash"
+    GEMINI_TIMEOUT: float = Field(default=30.0, gt=0, le=300)
+    GEMINI_MAX_RETRIES: int = Field(default=2, ge=0, le=5)
+
     # CORS
     CORS_ORIGINS: str = "*"
+    CORS_ALLOW_CREDENTIALS: bool = False
 
     # Rate limiting
     RATE_LIMIT_ENABLED: bool = True
@@ -73,6 +82,14 @@ class Settings(BaseSettings):
         if isinstance(value, str) and len(value) < 32:
             raise ValueError("JWT_SECRET_KEY must be at least 32 characters")
         return value
+
+    @model_validator(mode="after")
+    def require_explicit_production_cors(self):
+        if self.APP_ENV.lower() in {"production", "prod"}:
+            origins = [origin.strip() for origin in self.CORS_ORIGINS.split(",")]
+            if "*" in origins:
+                raise ValueError("CORS_ORIGINS must list trusted origins in production")
+        return self
 
 
 settings = Settings()

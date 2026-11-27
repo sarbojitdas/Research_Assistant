@@ -1,7 +1,7 @@
 from src.apps.core.database import (
     AsyncSession,
-    AsyncSessionLocal,
-    engine,
+    get_engine,
+    get_session_factory,
     get_db,
     init_db,
     dispose_db,
@@ -10,8 +10,8 @@ from src.apps.core.database import (
 
 __all__ = [
     "AsyncSession",
-    "AsyncSessionLocal",
-    "engine",
+    "get_engine",
+    "get_session_factory",
     "get_db",
     "init_db",
     "dispose_db",
